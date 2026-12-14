@@ -6,11 +6,17 @@
 #include <regex>
 #include <iostream>
 #include <sstream>
+#include <algorithm>
+#include <mutex>
 #include "tyme.h"
 
 using namespace std;
 
 namespace tyme {
+    namespace {
+        map<int, array<double, 13>> NEW_MOON_CACHE;
+        mutex NEW_MOON_LOCK;
+    }
 
     void AbstractCulture::validate_range(const int value, const int min, const int max, const string& field) {
         if (value < min || value > max) {
@@ -296,6 +302,22 @@ namespace tyme {
         return Direction::from_index(indices[index]);
     }
 
+    Direction Direction::month_jupiter(const SixtyCycle &month) {
+        constexpr int indices[] = {7, -1, 1, 3};
+        const int n = indices[month.get_earth_branch().next(-2).get_index() % 4];
+        if (n == -1) {
+            return month.get_heaven_stem().get_direction();
+        }
+        return from_index(n);
+    }
+
+    Direction Direction::day_jupiter(const Direction &year_jupiter, const SixtyCycle &day) {
+        if (const int index = day.get_index(); index % 12 < 6) {
+            return Element::from_index(index / 12).get_direction();
+        }
+        return year_jupiter;
+    }
+
     const vector<string> God::NAMES = {
         "天恩", "鸣吠", "母仓", "不将", "四相", "鸣吠对", "五合", "三合", "除神", "月德", "月空", "月德合", "月恩", "时阴", "五富", "生气", "金匮", "相日", "阴德", "六合", "益后", "青龙", "续世", "明堂", "王日", "要安", "官日", "吉期", "福德", "六仪", "金堂", "宝光", "民日", "临日", "天马", "敬安", "普护", "驿马", "天后", "阳德", "天喜", "天医", "司命", "圣心", "玉宇", "守日", "时德", "解神", "时阳", "天仓", "天巫", "玉堂", "福生", "天德", "天德合", "天愿", "天赦", "天符", "阴神", "解除", "五虚", "五离", "重日", "复日", "血支", "天贼", "土符", "游祸", "白虎", "小耗", "致死", "河魁", "劫煞", "月煞", "月建", "往亡", "大时", "大败", "咸池", "厌对", "招摇", "九坎", "九焦", "天罡", "死神", "月害", "死气", "月破", "大耗", "天牢", "元武", "月厌", "月虚", "归忌", "小时", "天刑", "朱雀", "九空", "天吏", "地火", "四击", "大煞", "勾陈", "八专", "灾煞", "天火", "血忌", "土府", "月刑", "触水龙", "地囊", "八风", "四废", "四忌", "四穷", "五墓", "阴错", "四耗", "阳错", "孤辰", "小会", "大会", "八龙", "七鸟", "九虎", "六蛇", "天狗", "行狠", "了戾", "岁薄", "逐阵", "三丧", "三阴", "阴道冲阳", "阴位", "阴阳交破", "阴阳俱错", "阴阳击冲", "鬼哭", "单阴", "绝阴", "纯阳", "阳错阴冲", "七符", "成日", "孤阳", "绝阳", "纯阴", "大退", "四离", "阳破阴冲"
     };
@@ -405,7 +427,7 @@ namespace tyme {
         if (i != 0) {
             m = m.next(i);
         }
-        return from_index(m.get_year(), m.get_month_with_leap(), next_index(n));
+        return from_index(m.get_year(), m.get_month_value(), next_index(n));
     }
 
     SolarTime Phase::get_start_solar_time() const {
@@ -1237,12 +1259,24 @@ namespace tyme {
         return Ecliptic::from_index(indices[index]);
     }
 
+    TwelveStar TwelveStar::from_day(const SixtyCycle &month, const SixtyCycle &day) {
+        return from_index(day.get_earth_branch().get_index() + (8 - month.get_earth_branch().get_index() % 6) * 2);
+    }
+
+    TwelveStar TwelveStar::from_hour(const SixtyCycle &day, const SixtyCycle &hour) {
+        return from_index(hour.get_earth_branch().get_index() + (8 - day.get_earth_branch().get_index() % 6) * 2);
+    }
+
     const vector<string> TwentyEightStar::NAMES = {
         "角", "亢", "氐", "房", "心", "尾", "箕", "斗", "牛", "女", "虚", "危", "室", "壁", "奎", "娄", "胃", "昴", "毕", "觜", "参", "井", "鬼", "柳", "星", "张", "翼", "轸"
     };
 
     TwentyEightStar TwentyEightStar::from_index(const int index) {
         return TwentyEightStar(index);
+    }
+
+    TwentyEightStar TwentyEightStar::from_day(const SixtyCycle &day, const Week &week) {
+        return from_index(10 + 8 * week.get_index() - 7 * day.get_earth_branch().get_index());
     }
 
     TwentyEightStar TwentyEightStar::from_name(const string &name) {
@@ -1354,8 +1388,47 @@ namespace tyme {
         return SolarTime::from_ymd_hms(y, m, d, hour, minute, second - 60).next(60);
     }
 
+    SecondUnit JulianDay::get_second_unit(const bool with_time) const {
+        int d = static_cast<int>(floor(day + 0.5));
+        double f = day + 0.5 - d;
+
+        if (d >= 2299161) {
+            const int c = static_cast<int>((d - 1867216.25) / 36524.25);
+            d += 1 + c - static_cast<int>(c * 0.25);
+        }
+        d += 1524;
+        int y = static_cast<int>((d - 122.1) / 365.25);
+        d -= static_cast<int>(365.25 * y);
+        int m = static_cast<int>(d / 30.601);
+        d -= static_cast<int>(30.601 * m);
+        if (m > 13) {
+            m -= 12;
+        } else {
+            y -= 1;
+        }
+        m -= 1;
+        y -= 4715;
+        int hour = 0;
+        int minute = 0;
+        int second = 0;
+        if (with_time) {
+            f *= 24;
+            hour = static_cast<int>(f);
+
+            f -= hour;
+            f *= 60;
+            minute = static_cast<int>(f);
+
+            f -= minute;
+            f *= 60;
+            second = static_cast<int>(round(f));
+        }
+        return SecondUnit(y, m, d, hour, minute, second);
+    }
+
     SolarDay JulianDay::get_solar_day() const {
-        return get_solar_time().get_solar_day();
+        const SecondUnit s = get_second_unit(false);
+        return SolarDay::from_ymd(s.get_year(), s.get_month(), s.get_day());
     }
 
     const vector<string> HeavenStem::NAMES = {
@@ -1706,12 +1779,7 @@ namespace tyme {
     }
 
     Direction SixtyCycleMonth::get_jupiter_direction() const {
-        constexpr int indices[] = {7, -1, 1, 3};
-        const int n = indices[month.get_earth_branch().next(-2).get_index() % 4];
-        if (n == -1) {
-            return month.get_heaven_stem().get_direction();
-        }
-        return Direction::from_index(n);
+        return Direction::month_jupiter(month);
     }
 
     SixtyCycleDay SixtyCycleMonth::get_first_day() const {
@@ -1772,7 +1840,7 @@ namespace tyme {
     }
 
     TwelveStar SixtyCycleDay::get_twelve_star() const {
-        return TwelveStar::from_index(get_sixty_cycle().get_earth_branch().get_index() + (8 - get_month().get_earth_branch().get_index() % 6) * 2);
+        return TwelveStar::from_day(get_month(), get_sixty_cycle());
     }
 
     NineStar SixtyCycleDay::get_nine_star() const {
@@ -1780,10 +1848,7 @@ namespace tyme {
     }
 
     Direction SixtyCycleDay::get_jupiter_direction() const {
-        if (const int index = get_sixty_cycle().get_index(); index % 12 < 6) {
-            return Element::from_index(index / 12).get_direction();
-        }
-        return get_sixty_cycle_month().get_sixty_cycle_year().get_jupiter_direction();
+        return Direction::day_jupiter(get_sixty_cycle_month().get_sixty_cycle_year().get_jupiter_direction(), get_sixty_cycle());
     }
 
     FetusDay SixtyCycleDay::get_fetus_day() const {
@@ -1791,8 +1856,7 @@ namespace tyme {
     }
 
     TwentyEightStar SixtyCycleDay::get_twenty_eight_star() const {
-        const int indices[] = {10, 18, 26, 6, 14, 22, 2};
-        return TwentyEightStar::from_index(indices[solar_day.get_week().get_index()]).next(-7 * get_sixty_cycle().get_earth_branch().get_index());
+        return TwentyEightStar::from_day(get_sixty_cycle(), solar_day.get_week());
     }
 
     vector<God> SixtyCycleDay::get_gods() const {
@@ -1887,7 +1951,7 @@ namespace tyme {
     }
 
     TwelveStar SixtyCycleHour::get_twelve_star() const {
-        return TwelveStar::from_index(get_sixty_cycle().get_earth_branch().get_index() + (8 - get_day().get_earth_branch().get_index() % 6) * 2);
+        return TwelveStar::from_hour(get_day(), get_sixty_cycle());
     }
 
     vector<Taboo> SixtyCycleHour::get_recommends() const {
@@ -1933,7 +1997,15 @@ namespace tyme {
         return n;
     }
 
-    int LunarYear::get_month_count() const {
+    int AbstractYear::get_month_count() const {
+        return 12;
+    }
+
+    int AbstractYear::get_leap_month() const {
+        return 0;
+    }
+
+    int AbstractTraditionalYear::get_month_count() const {
         if (get_leap_month() < 1) {
             return 12;
         }
@@ -1966,7 +2038,7 @@ namespace tyme {
             return 11;
         }
         for (int i = 0; i < 12; i++) {
-            if (vector<int> l = LEAP[i]; find(l.begin(), l.end(), year) != l.end()) {
+            if (vector<int> l = LEAP[i]; binary_search(l.begin(), l.end(), year)) {
                 return i + 1;
             }
         }
@@ -2032,6 +2104,17 @@ namespace tyme {
     }
 
     double LunarMonth::get_new_moon() const {
+        lock_guard<mutex> lock(NEW_MOON_LOCK);
+        const int m = get_index_in_year();
+        auto it = NEW_MOON_CACHE.find(year);
+        if (it == NEW_MOON_CACHE.end()) {
+            it = NEW_MOON_CACHE.emplace(year, array<double, 13>{}).first;
+            it->second.fill(NAN);
+        }
+        if (!isnan(it->second[m])) {
+            return it->second[m];
+        }
+
         // 冬至
         const double dong_zhi_jd = SolarTerm::from_index(year, 0).get_cursory_julian_day();
 
@@ -2050,7 +2133,9 @@ namespace tyme {
         }
 
         // 本月初一
-        return w + 29.5306 * (offset + get_index_in_year());
+        const double jd = w + 29.5306 * (offset + m);
+        it->second[m] = jd;
+        return jd;
     }
 
 
@@ -2058,11 +2143,15 @@ namespace tyme {
         return LunarYear::from_year(year);
     }
 
-    int LunarMonth::get_month_with_leap() const {
+    int LunarMonth::get_month_value() const {
         if (leap) {
             return -month;
         }
         return month;
+    }
+
+    int LunarMonth::get_month_with_leap() const {
+        return get_month_value();
     }
 
     int LunarMonth::get_day_count() const {
@@ -2096,7 +2185,7 @@ namespace tyme {
     }
 
     int LunarMonth::get_week_count(const int start) const {
-        return static_cast<int>(ceil((index_of(get_first_julian_day().get_week().get_index() - start, 7) + get_day_count()) / 7.0));
+        return (index_of(get_first_julian_day().get_week().get_index() - start, 7) + get_day_count() + 6) / 7;
     }
 
     string LunarMonth::get_name() const {
@@ -2113,7 +2202,7 @@ namespace tyme {
 
     LunarMonth LunarMonth::next(const int n) const {
         if (n == 0) {
-            return from_ym(year, get_month_with_leap());
+            return from_ym(year, get_month_value());
         }
         int m = get_index_in_year() + 1 + n;
         LunarYear y = get_lunar_year();
@@ -2158,12 +2247,7 @@ namespace tyme {
     }
 
     Direction LunarMonth::get_jupiter_direction() const {
-        const SixtyCycle sixty_cycle = get_sixty_cycle();
-        constexpr int indices[] = {7, -1, 1, 3};
-        if (const int n = indices[sixty_cycle.get_earth_branch().next(-2).get_index() % 4]; n != -1) {
-            return Direction::from_index(n);
-        }
-        return sixty_cycle.get_heaven_stem().get_direction();
+        return Direction::month_jupiter(get_sixty_cycle());
     }
 
     optional<FetusMonth> LunarMonth::get_fetus() const {
@@ -2176,7 +2260,7 @@ namespace tyme {
 
     vector<LunarWeek> LunarMonth::get_weeks(const int start) const {
         const int size = get_week_count(start);
-        const int m = get_month_with_leap();
+        const int m = get_month_value();
         auto l = vector<LunarWeek>();
         for (int i = 0; i < size; i++) {
             l.push_back(LunarWeek::from_ym(year, m, i, start));
@@ -2186,7 +2270,7 @@ namespace tyme {
 
     vector<LunarDay> LunarMonth::get_days() const {
         const int size = get_day_count();
-        const int m = get_month_with_leap();
+        const int m = get_month_value();
         auto l = vector<LunarDay>();
         for (int i = 1; i <= size; i++) {
             l.push_back(LunarDay::from_ymd(year, m, i));
@@ -2195,7 +2279,7 @@ namespace tyme {
     }
 
     LunarDay LunarMonth::get_first_day() const {
-        return LunarDay::from_ymd(year, get_month_with_leap(), 1);
+        return LunarDay::from_ymd(year, get_month_value(), 1);
     }
 
     void LunarWeek::validate(const int year, const int month, const int index, const int start) {
@@ -2243,7 +2327,7 @@ namespace tyme {
                 d += m.get_week_count(start);
             }
         }
-        return from_ym(m.get_year(), m.get_month_with_leap(), d, start);
+        return from_ym(m.get_year(), m.get_month_value(), d, start);
     }
 
     LunarDay LunarWeek::get_first_day() const {
@@ -2331,10 +2415,7 @@ namespace tyme {
     }
 
     Direction LunarDay::get_jupiter_direction() const {
-        if (const int index = get_sixty_cycle().get_index(); index % 12 < 6) {
-            return Element::from_index(index / 12).get_direction();
-        }
-        return get_lunar_month().get_lunar_year().get_jupiter_direction();
+        return Direction::day_jupiter(get_lunar_month().get_lunar_year().get_jupiter_direction(), get_sixty_cycle());
     }
 
     FetusDay LunarDay::get_fetus_day() const {
@@ -2344,7 +2425,7 @@ namespace tyme {
     PhaseDay LunarDay::get_phase_day() const {
         const SolarDay today = get_solar_day();
         const LunarMonth m = get_lunar_month().next(1);
-        Phase p = Phase::from_index(m.get_year(), m.get_month_with_leap(), 0);
+        Phase p = Phase::from_index(m.get_year(), m.get_month_value(), 0);
         SolarDay d = p.get_solar_day();
         while (d.is_after(today)) {
             p = p.next(-1);
@@ -2370,8 +2451,7 @@ namespace tyme {
     }
 
     TwentyEightStar LunarDay::get_twenty_eight_star() const {
-        const int indices[] = {10, 18, 26, 6, 14, 22, 2};
-        return TwentyEightStar::from_index(indices[get_solar_day().get_week().get_index()]).next(-7 * get_sixty_cycle().get_earth_branch().get_index());
+        return TwentyEightStar::from_day(get_sixty_cycle(), get_solar_day().get_week());
     }
 
     vector<God> LunarDay::get_gods() const {
@@ -2451,7 +2531,7 @@ namespace tyme {
     }
 
     TwelveStar LunarHour::get_twelve_star() const {
-        return TwelveStar::from_index(get_sixty_cycle().get_earth_branch().get_index() + (8 - get_sixty_cycle_hour().get_day().get_earth_branch().get_index() % 6) * 2);
+        return TwelveStar::from_hour(get_sixty_cycle_hour().get_day(), get_sixty_cycle());
     }
 
     NineStar LunarHour::get_nine_star() const {
@@ -2754,7 +2834,7 @@ namespace tyme {
     }
 
     int SolarMonth::get_week_count(const int start) const {
-        return static_cast<int>(ceil((index_of(SolarDay::from_ymd(year, month, 1).get_week().get_index() - start, 7) + get_day_count()) / 7.0));
+        return (index_of(SolarDay::from_ymd(year, month, 1).get_week().get_index() - start, 7) + get_day_count() + 6) / 7;
     }
 
     string SolarMonth::get_name() const {
@@ -2780,8 +2860,17 @@ namespace tyme {
     }
 
     vector<SolarDay> SolarMonth::get_days() const {
-        const int size = get_day_count();
         auto l = vector<SolarDay>();
+        if (1582 == year && 10 == month) {
+            for (int i = 1; i <= 4; i++) {
+                l.push_back(SolarDay::from_ymd(year, month, i));
+            }
+            for (int i = 15; i <= 31; i++) {
+                l.push_back(SolarDay::from_ymd(year, month, i));
+            }
+            return l;
+        }
+        const int size = get_day_count();
         for (int i = 1; i <= size; i++) {
             l.push_back(SolarDay::from_ymd(year, month, i));
         }
@@ -3071,7 +3160,7 @@ namespace tyme {
             m = m.next(-1);
             days += m.get_day_count();
         }
-        return LunarDay::from_ymd(m.get_year(), m.get_month_with_leap(), days + 1);
+        return LunarDay::from_ymd(m.get_year(), m.get_month_value(), days + 1);
     }
 
     SixtyCycleDay SolarDay::get_sixty_cycle_day() const {
@@ -3088,7 +3177,7 @@ namespace tyme {
 
     PhaseDay SolarDay::get_phase_day() const {
         const LunarMonth m = get_lunar_day().get_lunar_month().next(1);
-        Phase p = Phase::from_index(m.get_year(), m.get_month_with_leap(), 0);
+        Phase p = Phase::from_index(m.get_year(), m.get_month_value(), 0);
         SolarDay d = p.get_solar_day();
         while (d.is_after(*this)) {
             p = p.next(-1);
@@ -3225,7 +3314,7 @@ namespace tyme {
 
     Phase SolarTime::get_phase() const {
         const LunarMonth month = get_lunar_hour().get_lunar_day().get_lunar_month().next(1);
-        Phase p = Phase::from_index(month.get_year(), month.get_month_with_leap(), 0);
+        Phase p = Phase::from_index(month.get_year(), month.get_month_value(), 0);
         while (p.get_solar_time().is_after(*this)) {
             p = p.next(-1);
         }
@@ -3628,15 +3717,8 @@ namespace tyme {
     }
 
     ChildLimitInfo China95ChildLimitProvider::get_info(const SolarTime birth_time, const SolarTerm term) const {
-        // 出生时刻和节令时刻相差的分钟数
-        int minutes = abs(term.get_julian_day().get_solar_time().subtract(birth_time)) / 60;
-        const int year = minutes / 4320;
-        minutes %= 4320;
-        const int month = minutes / 360;
-        minutes %= 360;
-        const int day = minutes / 12;
-
-        return next(birth_time, year, month, day, 0, 0, 0);
+        const SecondUnit t = compute(birth_time, term);
+        return next(birth_time, t.get_year(), t.get_month(), t.get_day(), 0, 0, 0);
     }
 
     ChildLimitInfo LunarSect1ChildLimitProvider::get_info(const SolarTime birth_time, const SolarTerm term) const {
@@ -3666,7 +3748,7 @@ namespace tyme {
         return next(birth_time, year, month, day, 0, 0, 0);
     }
 
-    ChildLimitInfo LunarSect2ChildLimitProvider::get_info(const SolarTime birth_time, const SolarTerm term) const {
+    SecondUnit LunarSect2ChildLimitProvider::compute(const SolarTime birth_time, const SolarTerm term) const {
         // 出生时刻和节令时刻相差的分钟数
         int minutes = abs(term.get_julian_day().get_solar_time().subtract(birth_time)) / 60;
         const int year = minutes / 4320;
@@ -3676,8 +3758,12 @@ namespace tyme {
         const int day = minutes / 12;
         minutes %= 12;
         const int hour = minutes * 2;
+        return SecondUnit(year, month, day, hour, 0, 0);
+    }
 
-        return next(birth_time, year, month, day, hour, 0, 0);
+    ChildLimitInfo LunarSect2ChildLimitProvider::get_info(const SolarTime birth_time, const SolarTerm term) const {
+        const SecondUnit t = compute(birth_time, term);
+        return next(birth_time, t.get_year(), t.get_month(), t.get_day(), t.get_hour(), 0, 0);
     }
 
     const vector<string> LegalHoliday::NAMES = {
@@ -3722,25 +3808,30 @@ namespace tyme {
         return day.to_string() + " " + name + "(" + (work ? "班" : "休") + ")";
     }
 
-    optional<LegalHoliday> LegalHoliday::next(int n) const {
-        int year = day.get_year();
-        int month = day.get_month();
-        if (n == 0) {
-            return from_ymd(year, month, day.get_day()).value();
-        }
+    vector<string> LegalHoliday::find_data(const int year) {
         auto data = vector<string>();
-        char buffer[9];
-        snprintf(buffer, sizeof(buffer), "%04d%02d%02d", year, month, day.get_day());
-        auto today = string(buffer);
-        char buffer_y[5];
-        snprintf(buffer_y, sizeof(buffer_y), "%04d", year);
-        regex re(string(buffer_y) + R"(\d{4}[0-1][0-8][\+|-]\d{2})");
+        char buffer[5];
+        snprintf(buffer, sizeof(buffer), "%04d", year);
+        const regex re(string(buffer) + R"(\d{4}[0-1][0-8][\+|-]\d{2})");
         smatch match;
         auto search_start(DATA.cbegin());
         while (regex_search(search_start, DATA.cend(), match, re)) {
             data.push_back(match[0]);
             search_start = match[0].second;
         }
+        return data;
+    }
+
+    optional<LegalHoliday> LegalHoliday::next(int n) const {
+        const int year = day.get_year();
+        const int month = day.get_month();
+        if (n == 0) {
+            return from_ymd(year, month, day.get_day()).value();
+        }
+        char buffer[9];
+        snprintf(buffer, sizeof(buffer), "%04d%02d%02d", year, month, day.get_day());
+        const auto today = string(buffer);
+        auto data = find_data(year);
         int index = -1;
         int size = static_cast<int>(data.size());
         for (int i = 0; i < size; i++) {
@@ -3754,38 +3845,19 @@ namespace tyme {
         }
         index += n;
         int y = year;
-        if (n > 0) {
-            while (index >= size) {
+        while (index >= size || index < 0) {
+            if (index >= size) {
                 index -= size;
                 y += 1;
-                data.clear();
-                snprintf(buffer_y, sizeof(buffer_y), "%04d", y);
-                regex r(string(buffer_y) + R"(\d{4}[0-1][0-8][\+|-]\d{2})");
-                auto start(DATA.cbegin());
-                while (regex_search(start, DATA.cend(), match, r)) {
-                    data.push_back(match[0]);
-                    start = match[0].second;
-                }
-                size = static_cast<int>(data.size());
-                if (size < 1) {
-                    return nullopt;
-                }
-            }
-        } else {
-            while (index < 0) {
+            } else {
                 y -= 1;
-                data.clear();
-                snprintf(buffer_y, sizeof(buffer_y), "%04d", y);
-                regex r(string(buffer_y) + R"(\d{4}[0-1][0-8][\+|-]\d{2})");
-                auto start(DATA.cbegin());
-                while (regex_search(start, DATA.cend(), match, r)) {
-                    data.push_back(match[0]);
-                    start = match[0].second;
-                }
-                size = static_cast<int>(data.size());
-                if (size < 1) {
-                    return nullopt;
-                }
+            }
+            data = find_data(y);
+            size = static_cast<int>(data.size());
+            if (size < 1) {
+                return nullopt;
+            }
+            if (index < 0) {
                 index += size;
             }
         }
@@ -3805,6 +3877,10 @@ namespace tyme {
         return event.get_name();
     }
 
+    Event AbstractFestival::build_event(const vector<string> &names, const string &data, const int index) {
+        return Event(names[index], "@" + data.substr(index * 8, 8));
+    }
+
     const vector<string> SolarFestival::NAMES = {
         "元旦", "妇女节", "植树节", "劳动节", "青年节", "儿童节", "建党节", "建军节", "教师节", "国庆节"
     };
@@ -3815,8 +3891,7 @@ namespace tyme {
         if (index < 0 || static_cast<size_t>(index) >= NAMES.size()) {
             return nullopt;
         }
-        const int start = index * 8;
-        const auto e = Event(NAMES[index], "@" + DATA.substr(start, 8));
+        const auto e = build_event(NAMES, DATA, index);
         if (year < e.get_start_year()) {
             return nullopt;
         }
@@ -3827,8 +3902,7 @@ namespace tyme {
         const SolarDay d = SolarDay::from_ymd(year, month, day);
         const int size = static_cast<int>(NAMES.size());
         for (int i = 0; i < size; i++) {
-            const int start = i * 8;
-            if (const auto e = Event(NAMES[i], "@" + DATA.substr(start, 8)); d.get_year() >= e.get_start_year() && d.get_month() == e.get_value(2) && d.get_day() == e.get_value(3)) {
+            if (const auto e = build_event(NAMES, DATA, i); d.get_year() >= e.get_start_year() && d.get_month() == e.get_value(2) && d.get_day() == e.get_value(3)) {
                 return SolarFestival(i, e, d);
             }
         }
@@ -3863,12 +3937,11 @@ namespace tyme {
         if (index < 0 || static_cast<size_t>(index) >= NAMES.size()) {
             return nullopt;
         }
-        const int start = index * 8;
-        const auto e = Event(NAMES[index], "@" + DATA.substr(start, 8));
+        const auto e = build_event(NAMES, DATA, index);
         const EventType t = e.get_type();
         if (t == EventType::LUNAR_DAY) {
-            const array<int, 2> m = e.get_month(year);
-            const LunarDay d = LunarDay::from_ymd(m[0], m[1], e.get_value(3));
+            const MonthUnit m = e.get_month(year);
+            const LunarDay d = LunarDay::from_ymd(m.get_year(), m.get_month(), e.get_value(3));
             const int offset = e.get_value(5);
             return LunarFestival(index, e, 0 == offset ? d : d.next(offset));
         }
@@ -3882,8 +3955,7 @@ namespace tyme {
         const LunarDay d = LunarDay::from_ymd(year, month, day);
         const int size = static_cast<int>(NAMES.size());
         for (int i = 0; i < size; i++) {
-            const int start = i * 8;
-            const auto e = Event(NAMES[i], "@" + DATA.substr(start, 8));
+            const auto e = build_event(NAMES, DATA, i);
             const EventType t = e.get_type();
             if (t == EventType::LUNAR_DAY) {
                 if (const int offset = e.get_value(5); 0 == offset) {
@@ -3891,8 +3963,8 @@ namespace tyme {
                         return LunarFestival(i, e, d);
                     }
                 } else {
-                    array<int, 2> m = e.get_month(d.get_year());
-                    if (LunarDay next = d.next(-offset); next.get_year() == m[0] && next.get_month() == m[1] && next.get_day() == e.get_value(3)) {
+                    const MonthUnit m = e.get_month(d.get_year());
+                    if (LunarDay next = d.next(-offset); next.get_year() == m.get_year() && next.get_month() == m.get_month() && next.get_day() == e.get_value(3)) {
                         return LunarFestival(i, e, d);
                     }
                 }
@@ -4100,8 +4172,12 @@ namespace tyme {
         return RabByungYear::from_year(year);
     }
 
-    int RabByungMonth::get_month_with_leap() const {
+    int RabByungMonth::get_month_value() const {
         return leap ? -month : month;
+    }
+
+    int RabByungMonth::get_month_with_leap() const {
+        return get_month_value();
     }
 
     int RabByungMonth::get_index_in_year() const {
@@ -4134,7 +4210,7 @@ namespace tyme {
 
     RabByungMonth RabByungMonth::next(const int n) const {
         if (n == 0) {
-            return from_ym(get_year(), get_month_with_leap());
+            return from_ym(get_year(), get_month_value());
         }
         int m = get_index_in_year() + 1 + n;
         RabByungYear y = get_rab_byung_year();
@@ -4201,7 +4277,7 @@ namespace tyme {
     }
 
     RabByungDay RabByungMonth::get_first_day() const {
-        return RabByungDay(get_year(), get_month_with_leap(), 1);
+        return RabByungDay(get_year(), get_month_value(), 1);
     }
 
     vector<RabByungDay> RabByungMonth::get_days() const {
@@ -4209,7 +4285,7 @@ namespace tyme {
         auto miss_days = get_miss_days();
         auto leap_days = get_leap_days();
         const int y = get_year();
-        const int m = get_month_with_leap();
+        const int m = get_month_value();
         for (int i = 1; i < 31; i++) {
             if (find(miss_days.begin(), miss_days.end(), i) != miss_days.end()) {
                 continue;
@@ -4221,10 +4297,6 @@ namespace tyme {
         }
         return l;
     }
-
-    const vector<string> RabByungDay::NAMES = {
-        "初一", "初二", "初三", "初四", "初五", "初六", "初七", "初八", "初九", "初十", "十一", "十二", "十三", "十四", "十五", "十六", "十七", "十八", "十九", "二十", "廿一", "廿二", "廿三", "廿四", "廿五", "廿六", "廿七", "廿八", "廿九", "三十"
-    };
 
     void RabByungDay::validate(const int year, const int month, const int day) {
         if (day == 0 || day < -30 || day > 30) {
@@ -4274,7 +4346,7 @@ namespace tyme {
                 }
             }
         }
-        return RabByungDay(m.get_year(), m.get_month_with_leap(), day);
+        return RabByungDay(m.get_year(), m.get_month_value(), day);
     }
 
     RabByungMonth RabByungDay::get_rab_byung_month() const {
@@ -4290,7 +4362,11 @@ namespace tyme {
     }
 
     string RabByungDay::get_name() const {
-        return (leap ? "闰" : "") + NAMES[day - 1];
+        return (leap ? "闰" : "") + LunarDay::NAMES[day - 1];
+    }
+
+    Week RabByungDay::get_week() const {
+        return get_solar_day().get_week();
     }
 
     string RabByungDay::to_string() const {
@@ -4339,14 +4415,14 @@ namespace tyme {
         return get_char_index(index) - 31;
     }
 
-    array<int, 2> Event::get_month(const int year) const {
+    MonthUnit Event::get_month(const int year) const {
         int y = year;
         int m = get_value(2);
         if (m > 12) {
             m = 1;
             y += 1;
         }
-        return {y, m};
+        return MonthUnit(y, m);
     }
 
     void Event::validate(const string &data) {
@@ -4362,8 +4438,38 @@ namespace tyme {
         return {};
     }
 
+    namespace {
+        string escape_regex(const string &s) {
+            string r;
+            for (const char c: s) {
+                if (string(".^$|()[]{}*+?\\").find(c) != string::npos) {
+                    r += '\\';
+                }
+                r += c;
+            }
+            return r;
+        }
+
+        string escape_format(const string &s) {
+            string r;
+            for (const char c: s) {
+                if (c == '$') {
+                    r += "$$";
+                } else {
+                    r += c;
+                }
+            }
+            return r;
+        }
+
+        string event_pattern(const string &s) {
+            string p = EventManager::REGEX;
+            return p.replace(p.find("%s"), 2, s);
+        }
+    }
+
     optional<Event> Event::from_name(const string &name) {
-        const regex re(EventManager::REGEX + name);
+        const regex re(event_pattern(escape_regex(name)));
         if (smatch match; regex_search(EventManager::DATA, match, re) && match.size() > 1) {
             return Event(name, match.str(1));
         }
@@ -4382,7 +4488,7 @@ namespace tyme {
 
     vector<Event> Event::all() {
         vector<Event> l;
-        const regex re(EventManager::REGEX + ".[^@]+");
+        const regex re(event_pattern("[^@]+"));
         smatch match;
         auto start = EventManager::DATA.cbegin();
         while (regex_search(start, EventManager::DATA.cend(), match, re)) {
@@ -4461,9 +4567,9 @@ namespace tyme {
     }
 
     optional<SolarDay> Event::get_solar_day_by_solar_day(const int year) const {
-        const array<int, 2> month = get_month(year);
-        const int y = month[0];
-        const int m = month[1];
+        const MonthUnit month = get_month(year);
+        const int y = month.get_year();
+        const int m = month.get_month();
         const int d = get_value(3);
         const int delay = get_value(4);
         if (const int last_day = SolarMonth::from_ym(y, m).get_day_count(); d > last_day) {
@@ -4471,7 +4577,11 @@ namespace tyme {
                 return nullopt;
             }
             if (delay < 0) {
-                return SolarDay::from_ymd(y, m, d + delay);
+                const int day = d + delay;
+                if (day > 0 && day <= last_day) {
+                    return SolarDay::from_ymd(y, m, day);
+                }
+                return nullopt;
             }
             return SolarDay::from_ymd(y, m, last_day).next(delay);
         }
@@ -4479,9 +4589,9 @@ namespace tyme {
     }
 
     optional<SolarDay> Event::get_solar_day_by_lunar_day(const int year) const {
-        const array<int, 2> month = get_month(year);
-        const int y = month[0];
-        const int m = month[1];
+        const MonthUnit month = get_month(year);
+        const int y = month.get_year();
+        const int m = month.get_month();
         const int d = get_value(3);
         const int delay = get_value(4);
         if (const int last_day = LunarMonth::from_ym(y, m).get_day_count(); d > last_day) {
@@ -4489,7 +4599,11 @@ namespace tyme {
                 return nullopt;
             }
             if (delay < 0) {
-                return LunarDay::from_ymd(y, m, d + delay).get_solar_day();
+                const int day = d + delay;
+                if (day > 0 && day <= last_day) {
+                    return LunarDay::from_ymd(y, m, day).get_solar_day();
+                }
+                return nullopt;
             }
             return LunarDay::from_ymd(y, m, last_day).get_solar_day().next(delay);
         }
@@ -4618,17 +4732,17 @@ namespace tyme {
     }
 
     const string EventManager::CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTU_VWXYZabcdefghijklmnopqrstuvwxyz";
-    const string EventManager::REGEX = "(@[0-9A-Za-z_]{8})";
+    const string EventManager::REGEX = "(@[0-9A-Za-z_]{8})(%s)(?=@|$)";
     string EventManager::DATA;
 
     void EventManager::remove(const string &name) {
-        const regex re(REGEX + name);
+        const regex re(event_pattern(escape_regex(name)));
         DATA = regex_replace(DATA, re, "");
     }
 
     void EventManager::save_or_update(const string &name, const string &data) {
-        if (const regex re(REGEX + name); regex_search(DATA, re)) {
-            DATA = regex_replace(DATA, re, data);
+        if (const regex re(event_pattern(escape_regex(name))); regex_search(DATA, re)) {
+            DATA = regex_replace(DATA, re, escape_format(data));
         } else {
             DATA += data;
         }
@@ -4768,6 +4882,10 @@ namespace tyme {
 
     SolarDay HijriDay::get_solar_day() const {
         return SolarDay::from_ymd(622, 7, 16).next(subtract(from_ymd(1, 1, 1)));
+    }
+
+    Week HijriDay::get_week() const {
+        return get_julian_day().get_week();
     }
 
     HijriDay HijriDay::next(const int n) const {

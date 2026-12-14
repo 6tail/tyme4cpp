@@ -162,6 +162,42 @@ namespace tyme {
     };
 
     /**
+     * @brief 抽象年
+     */
+    class AbstractYear : public YearUnit {
+    public:
+        ~AbstractYear() override = default;
+
+        explicit AbstractYear(const int year) : YearUnit(year) {
+        }
+
+        /**
+         * @brief 月数
+         * @return 月数
+         */
+        virtual int get_month_count() const;
+
+        /**
+         * @brief 闰月
+         * @return 闰月数字，1代表闰1月，0代表无闰月
+         */
+        virtual int get_leap_month() const;
+    };
+
+    /**
+     * @brief 抽象农历年
+     */
+    class AbstractTraditionalYear : public AbstractYear {
+    public:
+        ~AbstractTraditionalYear() override = default;
+
+        explicit AbstractTraditionalYear(const int year) : AbstractYear(year) {
+        }
+
+        int get_month_count() const override;
+    };
+
+    /**
      * @brief 月
      */
     class MonthUnit : public YearUnit {
@@ -577,6 +613,8 @@ namespace tyme {
     /**
      * @brief 方位
      */
+    class SixtyCycle;
+
     class Direction : public LoopTyme {
     public:
         ~Direction() override = default;
@@ -592,6 +630,10 @@ namespace tyme {
         static Direction from_index(int index);
 
         static Direction from_name(const string &name);
+
+        static Direction month_jupiter(const SixtyCycle &month);
+
+        static Direction day_jupiter(const Direction &year_jupiter, const SixtyCycle &day);
 
         Direction next(int n) const;
 
@@ -949,6 +991,8 @@ namespace tyme {
 
         static TwentyEightStar from_name(const string &name);
 
+        static TwentyEightStar from_day(const SixtyCycle &day, const Week &week);
+
         TwentyEightStar next(int n) const;
 
         /**
@@ -1144,6 +1188,10 @@ namespace tyme {
         static TwelveStar from_index(int index);
 
         static TwelveStar from_name(const string &name);
+
+        static TwelveStar from_day(const SixtyCycle &month, const SixtyCycle &day);
+
+        static TwelveStar from_hour(const SixtyCycle &day, const SixtyCycle &hour);
 
         TwelveStar next(int n) const;
 
@@ -2116,6 +2164,8 @@ namespace tyme {
          * @brief 儒略日
          */
         double day;
+
+        SecondUnit get_second_unit(bool with_time) const;
     };
 
     /**
@@ -2141,13 +2191,13 @@ namespace tyme {
     /**
      * @brief 农历年
      */
-    class LunarYear : public YearUnit {
+    class LunarYear : public AbstractTraditionalYear {
     public:
         ~LunarYear() override = default;
 
         static vector<vector<int> > LEAP;
 
-        explicit LunarYear(const int year) : YearUnit(year) {
+        explicit LunarYear(const int year) : AbstractTraditionalYear(year) {
             static once_flag flag;
             call_once(flag, [] {
                 string chars = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_@";
@@ -2186,7 +2236,7 @@ namespace tyme {
             validate(year);
         }
 
-        LunarYear(const LunarYear &other) : YearUnit(other.year) {
+        LunarYear(const LunarYear &other) : AbstractTraditionalYear(other.year) {
         }
 
         LunarYear &operator=(const LunarYear &other);
@@ -2206,12 +2256,6 @@ namespace tyme {
          * @return 天数
          */
         int get_day_count() const;
-
-        /**
-         * @brief 月数
-         * @return 月数
-         */
-        int get_month_count() const;
 
         string get_name() const override;
 
@@ -2239,7 +2283,7 @@ namespace tyme {
          * @brief 闰月
          * @return 闰月数字，1代表闰1月，0代表无闰月
          */
-        int get_leap_month() const;
+        int get_leap_month() const override;
 
         /**
          * @brief 灶马头
@@ -2395,6 +2439,9 @@ namespace tyme {
          * @brief 月
          * @return 月，当月为闰月时，返回负数
          */
+        int get_month_value() const;
+
+        [[deprecated("use get_month_value instead")]]
         int get_month_with_leap() const;
 
         /**
@@ -2924,11 +2971,11 @@ namespace tyme {
     /**
      * @brief 公历年
      */
-    class SolarYear : public YearUnit {
+    class SolarYear : public AbstractYear {
     public:
         ~SolarYear() override = default;
 
-        explicit SolarYear(const int year) : YearUnit(year) {
+        explicit SolarYear(const int year) : AbstractYear(year) {
             validate(year);
         }
 
@@ -3986,7 +4033,7 @@ namespace tyme {
 
             SolarTerm term = solar_time.get_term();
             int index = term.get_index() - 3;
-            if (index < 0 && term.get_julian_day().get_solar_time().is_after(SolarTerm::from_index(solar_year, 3).get_julian_day().get_solar_time())) {
+            if (index < 0 && term.get_julian_day().get_solar_time().is_after(spring_solar_time)) {
                 index += 24;
             }
             SixtyCycle d = lunar_day.get_sixty_cycle();
@@ -4366,14 +4413,6 @@ namespace tyme {
     };
 
     /**
-     * @brief 元亨利贞的童限计算
-     */
-    class China95ChildLimitProvider : protected AbstractChildLimitProvider {
-    public:
-        ChildLimitInfo get_info(SolarTime birth_time, SolarTerm term) const override;
-    };
-
-    /**
      * @brief Lunar的流派1童限计算（按天数和时辰数计算，3天1年，1天4个月，1时辰10天）
      */
     class LunarSect1ChildLimitProvider : protected AbstractChildLimitProvider {
@@ -4385,6 +4424,16 @@ namespace tyme {
      * @brief Lunar的流派2童限计算（按分钟数计算）
      */
     class LunarSect2ChildLimitProvider : protected AbstractChildLimitProvider {
+    public:
+        ChildLimitInfo get_info(SolarTime birth_time, SolarTerm term) const override;
+    protected:
+        SecondUnit compute(SolarTime birth_time, SolarTerm term) const;
+    };
+
+    /**
+     * @brief 元亨利贞的童限计算
+     */
+    class China95ChildLimitProvider : public LunarSect2ChildLimitProvider {
     public:
         ChildLimitInfo get_info(SolarTime birth_time, SolarTerm term) const override;
     };
@@ -4698,6 +4747,8 @@ namespace tyme {
          */
         bool work;
 
+        static vector<string> find_data(int year);
+
         /**
          * @brief 节假日当天的公历日
          */
@@ -4916,6 +4967,9 @@ namespace tyme {
          * @brief 月
          * @return 月，当月为闰月时，返回负数
          */
+        int get_month_value() const;
+
+        [[deprecated("use get_month_value instead")]]
         int get_month_with_leap() const;
 
         /**
@@ -4993,8 +5047,6 @@ namespace tyme {
     public:
         ~RabByungDay() override = default;
 
-        static const vector<string> NAMES;
-
         explicit RabByungDay(const int year, const int month, const int day): DayUnit(year, month, abs(day)), leap(day < 0) {
             validate(year, month, day);
         }
@@ -5040,6 +5092,12 @@ namespace tyme {
          */
         SolarDay get_solar_day() const;
 
+        /**
+         * @brief 星期
+         * @return 星期
+         */
+        Week get_week() const;
+
         RabByungDay next(int n) const;
     protected:
         /**
@@ -5060,7 +5118,7 @@ namespace tyme {
         explicit Phase(const int lunar_year, const int lunar_month, const int index) : LoopTyme(NAMES, index) {
             const LunarMonth m = LunarMonth::from_ym(lunar_year, lunar_month).next(index / static_cast<int>(NAMES.size()));
             this->lunar_year = m.get_year();
-            this->lunar_month = m.get_month_with_leap();
+            this->lunar_month = m.get_month_value();
         }
 
         explicit Phase(const int lunar_year, const int lunar_month, const string &name) : LoopTyme(NAMES, name), lunar_year(lunar_year), lunar_month(lunar_month) {
@@ -5160,7 +5218,7 @@ namespace tyme {
 
         int get_value(int index) const;
 
-        array<int, 2> get_month(int year) const;
+        MonthUnit get_month(int year) const;
 
         /**
          * @brief 事件类型
@@ -5410,6 +5468,8 @@ namespace tyme {
          * @brief 日
          */
         DayUnit day;
+
+        static Event build_event(const vector<string> &names, const string &data, int index);
     };
 
     /**
@@ -5472,11 +5532,11 @@ namespace tyme {
     /**
      * @brief 回历年
      */
-    class HijriYear : public YearUnit {
+    class HijriYear : public AbstractYear {
     public:
         ~HijriYear() override = default;
 
-        explicit HijriYear(const int year) : YearUnit(year) {
+        explicit HijriYear(const int year) : AbstractYear(year) {
             validate(year);
         }
 
@@ -5636,6 +5696,12 @@ namespace tyme {
          * @return 公历日
          */
         SolarDay get_solar_day() const;
+
+        /**
+         * @brief 星期
+         * @return 星期
+         */
+        Week get_week() const;
     };
 }
 #endif
