@@ -3277,8 +3277,16 @@ namespace tyme {
 
     SolarTerm SolarTime::get_term() const {
         SolarTerm term = get_solar_day().get_term();
-        if (is_before(term.get_julian_day().get_solar_time())) {
-            term = term.next(-1);
+        JulianDay precise = term.get_julian_day();
+        if (is_before(precise.get_solar_time())) {
+            return term.next(-1);
+        }
+        double current = get_julian_day().get_day();
+        if (current >= precise.get_day() + 14) {
+            SolarTerm next = term.next(1);
+            if (current >= next.get_julian_day().get_day()) {
+                return next;
+            }
         }
         return term;
     }

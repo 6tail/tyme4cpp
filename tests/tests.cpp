@@ -3021,3 +3021,9 @@ TEST_CASE("hijri_day_test_5") {
     REQUIRE("9666年赖比尔·阿色尼月2日" == SolarDay::from_ymd(9999, 12, 31).get_hijri_day().to_string());
     REQUIRE("9999年12月31日" == HijriDay::from_ymd(9666, 4, 2).get_solar_day().to_string());
 }
+
+TEST_CASE("solar_time_term_previous_day_test") {
+    const SolarTime time = SolarTime::from_ymd_hms(1883, 10, 8, 23, 30, 0);
+    REQUIRE("寒露" == time.get_term().get_name());
+    REQUIRE("壬戌" == time.get_lunar_hour().get_eight_char().get_month().get_name());
+}

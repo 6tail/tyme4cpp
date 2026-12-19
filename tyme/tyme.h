@@ -9,6 +9,8 @@
 #endif
 #include <mutex>
 #include <string>
+#include <sstream>
+#include <stdexcept>
 #include <map>
 #include <optional>
 #include <cmath>
